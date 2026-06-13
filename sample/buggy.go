@@ -7,29 +7,38 @@ import (
 	"time"
 )
 
-// BuggyServer decrements stock with a non-atomic read-modify-write and a
-// deliberate gap between the read and the write. Two requests that both read
-// stock==1 will both decide the sale is fine and both commit, so units_sold
-// climbs past the stock that ever existed. That's the oversell we want to
-// catch.
+// BuggyServer models the classic check-then-act inventory bug: it reads stock,
+// decides the sale is fine, then commits the decrement as a *separate* step.
+// Two requests can both read stock==1, both decide "fine", and both commit, so
+// units_sold climbs past the stock that ever existed. That's the oversell.
+//
+// Every field is still touched under the mutex, so there's no memory data race
+// to trip the race detector. The defect is logical, not a torn read. That also
+// matches reality: a real backend's read and write are each safe on their own
+// (a DB SELECT then an UPDATE); the bug is that they aren't one transaction.
 type BuggyServer struct {
-	mu        sync.Mutex // guards unitsSold/oversold only, NOT the stock check
+	mu        sync.Mutex
 	initial   int
 	stock     int
 	unitsSold int
 	oversold  int
 
-	// gap widens the TOCTOU window. Tests can lower it; the default still
-	// reproduces without being flaky.
+	// gap is how long a request sits between deciding to sell and committing
+	// the decrement. It widens the window so the race reproduces reliably
+	// instead of depending on lucky scheduling.
 	gap time.Duration
 }
 
 func NewBuggyServer(stock int) *BuggyServer {
-	return &BuggyServer{initial: stock, stock: stock, gap: 200 * time.Microsecond}
+	return &BuggyServer{initial: stock, stock: stock, gap: 2 * time.Millisecond}
 }
 
-// SetGap tunes the artificial delay between read and write.
-func (s *BuggyServer) SetGap(d time.Duration) { s.gap = d }
+// SetGap tunes the delay between the check and the commit.
+func (s *BuggyServer) SetGap(d time.Duration) {
+	s.mu.Lock()
+	s.gap = d
+	s.mu.Unlock()
+}
 
 func (s *BuggyServer) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -44,22 +53,28 @@ func (s *BuggyServer) checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Unguarded read of stock. This is the bug: the check and the decrement
-	// are not one atomic step.
+	// Step 1: read + decide, then release the lock. This is the "time of
+	// check".
+	s.mu.Lock()
 	current := s.stock
+	gap := s.gap
+	s.mu.Unlock()
+
 	if current <= 0 {
 		writeJSON(w, http.StatusConflict, checkoutResult{OK: false, Reason: "sold out"})
 		return
 	}
 
-	// Window where another goroutine reads the same `current` before we write.
-	if s.gap > 0 {
-		time.Sleep(s.gap)
+	// The window. Other requests run their own step 1 here and see the same
+	// stock we did, because nobody has committed yet.
+	if gap > 0 {
+		time.Sleep(gap)
 	}
 
-	s.stock = current - 1
-
+	// Step 2: commit, based on the stale decision from step 1. We blindly
+	// decrement instead of re-checking under the lock.
 	s.mu.Lock()
+	s.stock = current - 1
 	s.unitsSold++
 	if s.unitsSold > s.initial {
 		s.oversold++

@@ -19,10 +19,14 @@ type CorrectServer struct {
 }
 
 func NewCorrectServer(stock int) *CorrectServer {
-	return &CorrectServer{initial: stock, stock: stock, gap: 200 * time.Microsecond}
+	return &CorrectServer{initial: stock, stock: stock}
 }
 
-func (s *CorrectServer) SetGap(d time.Duration) { s.gap = d }
+func (s *CorrectServer) SetGap(d time.Duration) {
+	s.mu.Lock()
+	s.gap = d
+	s.mu.Unlock()
+}
 
 func (s *CorrectServer) Handler() http.Handler {
 	mux := http.NewServeMux()
