@@ -53,12 +53,11 @@ func newRunCmd() *cobra.Command {
 				return err
 			}
 
-			if res.Passed() {
-				fmt.Fprintf(out, "PASS  final state: %+v\n", res.FinalState)
-				return nil
+			report(out, res, cfg.Target)
+			if !res.Passed() {
+				return errViolation
 			}
-			fmt.Fprintf(out, "VIOLATION  %s\n", res.Violation.Detail)
-			return errViolation
+			return nil
 		},
 	}
 
