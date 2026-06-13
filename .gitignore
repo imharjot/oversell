@@ -1,0 +1,11 @@
+# build output
+/oversell
+/dist/
+*.test
+*.out
+
+# editor / os cruft
+.DS_Store
+.idea/
+.vscode/
+*.swp
