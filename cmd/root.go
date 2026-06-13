@@ -27,6 +27,7 @@ can be replayed.`,
 		SilenceErrors: true,
 	}
 	root.AddCommand(newRunCmd())
+	root.AddCommand(newServeCmd())
 	return root
 }
 
